@@ -1,0 +1,147 @@
+### ------------------------------------------------------------------
+### Codex-Wrapper API test requests
+### Works with VS Code / Cursor "REST Client" extension (humao.rest-client)
+### ------------------------------------------------------------------
+
+@baseUrl = http://localhost:8000
+# Uncomment and set if PROXY_API_KEY is configured:
+# @apiKey = your-proxy-api-key
+
+### ============================================================
+### List available models
+### ============================================================
+
+GET {{baseUrl}}/v1/models
+# Authorization: Bearer {{apiKey}}
+
+### ============================================================
+### Chat completion (non-streaming)
+### ============================================================
+
+POST {{baseUrl}}/v1/chat/completions
+Content-Type: application/json
+# Authorization: Bearer {{apiKey}}
+
+{
+  "model": "gpt-5.3",
+  "messages": [
+    {"role": "system", "content": "You are a helpful assistant."},
+    {"role": "user", "content": "Say hello world"}
+  ],
+  "stream": false
+}
+
+### ============================================================
+### Chat completion (streaming / SSE)
+### ============================================================
+
+POST {{baseUrl}}/v1/chat/completions
+Content-Type: application/json
+# Authorization: Bearer {{apiKey}}
+
+{
+  "model": "gpt-5.3",
+  "messages": [
+    {"role": "user", "content": "Count from 1 to 5"}
+  ],
+  "stream": true
+}
+
+### ============================================================
+### Chat completion with x_codex overrides
+### ============================================================
+
+POST {{baseUrl}}/v1/chat/completions
+Content-Type: application/json
+# Authorization: Bearer {{apiKey}}
+
+{
+  "model": "gpt-5.3",
+  "messages": [
+    {"role": "user", "content": "What is 2+2?"}
+  ],
+  "stream": false,
+  "x_codex": {
+    "reasoning_effort": "high",
+    "sandbox": "read-only"
+  }
+}
+
+### ============================================================
+### Responses API (non-streaming)
+### ============================================================
+
+POST {{baseUrl}}/v1/responses
+Content-Type: application/json
+# Authorization: Bearer {{apiKey}}
+
+{
+  "model": "gpt-5.3",
+  "input": "Explain what FastAPI is in one sentence."
+}
+
+### ============================================================
+### Responses API (streaming / SSE)
+### ============================================================
+
+POST {{baseUrl}}/v1/responses
+Content-Type: application/json
+# Authorization: Bearer {{apiKey}}
+
+{
+  "model": "gpt-5.3",
+  "input": [
+    {"role": "user", "content": "List 3 Python web frameworks"}
+  ],
+  "stream": true
+}
+
+### ============================================================
+### Responses API with reasoning effort override
+### ============================================================
+
+POST {{baseUrl}}/v1/responses
+Content-Type: application/json
+# Authorization: Bearer {{apiKey}}
+
+{
+  "model": "gpt-5.3",
+  "input": "What are the prime factors of 1729?",
+  "reasoning": {
+    "effort": "high"
+  }
+}
+
+### ============================================================
+### Chat completion with image (data URI)
+### Replace the base64 data with a real image
+### ============================================================
+
+POST {{baseUrl}}/v1/chat/completions
+Content-Type: application/json
+# Authorization: Bearer {{apiKey}}
+
+{
+  "model": "gpt-5.3",
+  "messages": [
+    {
+      "role": "user",
+      "content": [
+        {"type": "text", "text": "Describe this image"},
+        {"type": "image_url", "image_url": {"url": "data:image/png;base64,iVBORw0KGgo="}}
+      ]
+    }
+  ]
+}
+
+### ============================================================
+### Health check — OpenAPI / Swagger docs
+### ============================================================
+
+GET {{baseUrl}}/docs
+
+### ============================================================
+### OpenAPI JSON schema
+### ============================================================
+
+GET {{baseUrl}}/openapi.json

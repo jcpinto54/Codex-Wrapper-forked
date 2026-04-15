@@ -294,3 +294,16 @@ git submodule update --init --recursive
 - **Streaming passes banners through** — non-stream uses `--output-last-message` to get only the final message, while streaming strips banners in real time via `_CodexOutputFilter`. If the filter is incomplete, adjust settings in your Codex CLI profile.
 - **`reasoning_effort="minimal"` + `web_search` causes an OpenAI-side error** — the `web_search` tool cannot be used with `minimal` effort; use `low` or higher.
 - **`HOST_UID` / `HOST_GID` are for Docker builds only** — `Settings` accepts them but they are not used anywhere inside `app/`.
+
+---
+
+## Cursor Cloud specific instructions
+
+- **Activate the venv** before running any Python command: `source /workspace/.venv/bin/activate`
+- **Run tests**: `pytest -v` (all tests mock the Codex CLI; no external credentials needed)
+- **Lint check**: `black --check app/ tests/` (the existing codebase may not be fully black-formatted; don't reformat unless asked)
+- **Start the dev server**: `uvicorn app.main:app --host 0.0.0.0 --port 8000 --reload`
+- **Model discovery** depends on the git submodule (`submodules/codex`). If `/v1/models` returns fewer models than expected, run `git submodule update --init --recursive`.
+- **End-to-end chat requests** require Codex CLI authentication (OAuth or API key via `codex login`). Without credentials, `/v1/chat/completions` returns a 401 upstream error — this is expected and not a bug.
+- **Test env vars** are loaded from `tests/.env.test` (sets `CODEX_WORKDIR=/tmp/codex-pytest`). Tests do not need a `.env` file in the project root.
+- The dev server picks up code changes automatically via `--reload`; no restart needed for Python file edits.
