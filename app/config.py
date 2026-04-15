@@ -39,6 +39,8 @@ class Settings(BaseSettings):
     codex_model: Optional[str] = Field(default=None, alias="CODEX_MODEL")
     # Optional prefix for model names in GET /v1/models; stripped from incoming requests.
     model_prefix: Optional[str] = Field(default=None, alias="CODEX_MODEL_PREFIX")
+    # Directory to write per-request prompt log files. Disabled when unset.
+    prompt_log_dir: Optional[str] = Field(default=None, alias="CODEX_PROMPT_LOG_DIR")
 
     # Default to loading from ".env". You can override the path by
     # passing `_env_file` when instantiating `Settings` (see bottom).

@@ -1147,6 +1147,42 @@ def _classify_codex_failure(stdout_text: str, stderr_text: str) -> Tuple[str, Op
     return message, status_code
 
 
+def _write_prompt_log(
+    prompt: str,
+    model: Optional[str],
+    overrides: Optional[Dict],
+    mode: str,
+) -> None:
+    """Write a timestamped prompt log file when CODEX_PROMPT_LOG_DIR is set."""
+    log_dir_str = settings.prompt_log_dir
+    if not log_dir_str:
+        return
+    try:
+        log_dir = Path(log_dir_str).expanduser()
+        log_dir.mkdir(parents=True, exist_ok=True)
+
+        import datetime, uuid as _uuid
+        timestamp = datetime.datetime.now(datetime.timezone.utc).strftime("%Y%m%dT%H%M%S%f")
+        unique_id = _uuid.uuid4().hex[:8]
+        log_filename = f"prompt-{timestamp}-{unique_id}.txt"
+        log_path = log_dir / log_filename
+
+        lines = [
+            f"# Codex Prompt Log",
+            f"# Timestamp : {datetime.datetime.now(datetime.timezone.utc).isoformat()}",
+            f"# Mode      : {mode}",
+            f"# Model     : {model or '(default)'}",
+            f"# Overrides : {json.dumps(overrides) if overrides else 'none'}",
+            "",
+            "--- PROMPT START ---",
+            prompt,
+            "--- PROMPT END ---",
+        ]
+        log_path.write_text("\n".join(lines), encoding="utf-8")
+    except Exception as exc:
+        logger.warning("Failed to write prompt log: %s", exc)
+
+
 async def run_codex(
     prompt: str,
     overrides: Optional[Dict] = None,
@@ -1154,6 +1190,7 @@ async def run_codex(
     model: Optional[str] = None,
 ) -> AsyncIterator[str]:
     """Run codex CLI as async generator yielding stdout lines suitable for SSE."""
+    _write_prompt_log(prompt, model, overrides, mode="stream")
     cmd = _build_cmd_and_env(prompt, overrides, images, model)
     codex_env = _build_codex_env()
     output_filter = _CodexOutputFilter()
@@ -1216,6 +1253,7 @@ async def run_codex_last_message(
 
     This avoids human oriented headers and logs from the CLI.
     """
+    _write_prompt_log(prompt, model, overrides, mode="non-stream")
     cmd = _build_cmd_and_env(prompt, overrides, images, model)
     # Create temp file in workdir to ensure permissions
     _ensure_workdir_exists()

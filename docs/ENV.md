@@ -29,13 +29,14 @@ This project loads configuration via environment variables. It supports a `.env`
 - `CODEX_TIMEOUT`: Server‑side timeout for Codex runs (seconds; default 120).
 - `CODEX_MAX_PARALLEL_REQUESTS`: Maximum number of Codex subprocesses that may run at once (default 2). Raise this to improve throughput or set `1` to keep the historical serial behaviour. Values `<1` are treated as `1`.
 - `CODEX_ENV_FILE`: Name of the env file to load (set as an OS env var).
+- `CODEX_PROMPT_LOG_DIR`: When set to a directory path, the server writes one `.txt` file per request into that directory containing the full prompt string sent to Codex CLI, plus the model name and active overrides. Files are named `prompt-<timestamp>-<id>.txt`. Disabled by default. Useful for inspecting what client scaffolding (e.g. Cursor system prompts) is forwarded to Codex.
 
 ### Model Selection
 
 - The server now discovers available models by invoking the Codex CLI (`codex models list`) during startup.
 - Whatever names Codex reports are exposed through `GET /v1/models`, and clients must use those exact names in the `model` field when calling the API (unless `CODEX_MODEL_PREFIX` is set; see below).
 - `CODEX_MODEL_PREFIX`: Optional string prepended to every model name in `GET /v1/models` responses. Incoming `model` values that start with this prefix have it stripped before validation and before passing to the Codex CLI. The prefix is used as-is—include any separator you need (e.g. `openai/`). Example: with `openai/`, the models endpoint may list `openai/gpt-4o` and the wrapper accepts both `openai/gpt-4o` and `gpt-4o`.
-- Append ` minimal` / ` low` / ` medium` / ` high` to a model name to override the reasoning effort without using `x_codex.reasoning_effort`.
+- Append  `minimal` /  `low` /  `medium` /  `high` to a model name to override the reasoning effort without using `x_codex.reasoning_effort`.
 - The legacy `CODEX_MODEL` environment variable is ignored. If it is present the server logs a warning so you can remove it from your configuration.
 
 ## Codex CLI Credentials and Providers
@@ -47,12 +48,14 @@ This project loads configuration via environment variables. It supports a `.env`
 ## Local‑Only Enforcement
 
 When `CODEX_LOCAL_ONLY=1`:
+
 - The server inspects `$CODEX_HOME/config.toml` `model_providers` and the built‑in OpenAI provider `OPENAI_BASE_URL`.
 - Any provider with a non‑local `base_url` (not localhost/127.0.0.1/[::1]/unix) is rejected with HTTP 400.
 
 ## Danger Mode
 
 To allow full file/network access:
+
 1. Set `CODEX_ALLOW_DANGER_FULL_ACCESS=1` before starting the server.
 2. Send `x_codex.sandbox: "danger-full-access"` in the API request.
 

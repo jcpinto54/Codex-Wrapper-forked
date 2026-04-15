@@ -77,6 +77,7 @@ passing each line through `_CodexOutputFilter.process()` and emitting SSE chunks
 | `hide_reasoning` | `CODEX_HIDE_REASONING` | `false` |
 | `allow_danger_full_access` | `CODEX_ALLOW_DANGER_FULL_ACCESS` | `false` |
 | `model_prefix` | `CODEX_MODEL_PREFIX` | none |
+| `prompt_log_dir` | `CODEX_PROMPT_LOG_DIR` | none (disabled) |
 
 - Automatically loads `.env`. Use `CODEX_ENV_FILE` (OS env var) to specify a different file.
 - `CODEX_MODEL` is deprecated and ignored (startup warning only).
