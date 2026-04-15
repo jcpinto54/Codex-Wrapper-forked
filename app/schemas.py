@@ -39,15 +39,26 @@ class ChatCompletionRequest(BaseModel):
 
     @model_validator(mode="after")
     def normalise_messages(self) -> "ChatCompletionRequest":
-        """Populate messages from input when a client uses the Responses API field name."""
+        """Populate messages from input when a client uses the Responses API field name.
+
+        Responses API input arrays may contain non-message items such as
+        function_call and function_call_output tool entries that have no role.
+        These are silently dropped — Codex CLI manages its own tool calls.
+        """
         if not self.messages and self.input is not None:
-            raw_messages = self.input if isinstance(self.input, list) else [self.input]
-            self.messages = [
-                ChatMessage(**msg) if isinstance(msg, dict) else msg
-                for msg in raw_messages
-            ]
+            raw_items = self.input if isinstance(self.input, list) else [self.input]
+            converted_messages = []
+            for item in raw_items:
+                if not isinstance(item, dict):
+                    converted_messages.append(item)
+                    continue
+                # Skip Responses API tool-call/tool-result items (no role field)
+                if "role" not in item:
+                    continue
+                converted_messages.append(ChatMessage(**item))
+            self.messages = converted_messages
         if not self.messages:
-            raise ValueError("Either 'messages' or 'input' must be provided")
+            raise ValueError("Either 'messages' or 'input' must be provided and contain at least one role-bearing message")
         return self
 
 
