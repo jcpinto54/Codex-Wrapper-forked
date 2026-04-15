@@ -1,12 +1,16 @@
 import json
+import logging
 import os
 import time
 import uuid
 from typing import AsyncIterator, List
 
-from fastapi import Depends, FastAPI, HTTPException
+from fastapi import Depends, FastAPI, HTTPException, Request, Response
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import StreamingResponse
+from starlette.middleware.base import BaseHTTPMiddleware
+
+logger = logging.getLogger("codex_wrapper")
 
 from .codex import CodexError, run_codex, run_codex_last_message
 from .config import settings
@@ -32,6 +36,61 @@ from .schemas import (
 
 app = FastAPI()
 
+_REQUEST_BODY_MAX_LOG_BYTES = 4096
+
+
+class RequestResponseLoggingMiddleware(BaseHTTPMiddleware):
+    """Log incoming request bodies and outgoing response bodies for debugging."""
+
+    async def dispatch(self, request: Request, call_next):
+        request_body_bytes = await request.body()
+        request_body_truncated = request_body_bytes[:_REQUEST_BODY_MAX_LOG_BYTES]
+        try:
+            request_body_text = request_body_truncated.decode("utf-8", errors="replace")
+        except Exception:
+            request_body_text = "<unreadable>"
+
+        logger.debug(
+            "Incoming request: %s %s | body: %s",
+            request.method,
+            request.url.path,
+            request_body_text,
+        )
+
+        response = await call_next(request)
+
+        # Only buffer and log the response body for non-streaming, non-2xx responses
+        # to avoid disrupting streaming or successful large responses.
+        if response.status_code >= 400 and not isinstance(response, StreamingResponse):
+            response_body_chunks = []
+            async for chunk in response.body_iterator:
+                response_body_chunks.append(chunk)
+            response_body_bytes = b"".join(response_body_chunks)
+            try:
+                response_body_text = response_body_bytes[:_REQUEST_BODY_MAX_LOG_BYTES].decode(
+                    "utf-8", errors="replace"
+                )
+            except Exception:
+                response_body_text = "<unreadable>"
+
+            logger.warning(
+                "Response %d for %s %s | body: %s",
+                response.status_code,
+                request.method,
+                request.url.path,
+                response_body_text,
+            )
+            return Response(
+                content=response_body_bytes,
+                status_code=response.status_code,
+                headers=dict(response.headers),
+                media_type=response.media_type,
+            )
+
+        return response
+
+
+app.add_middleware(RequestResponseLoggingMiddleware)
 app.add_middleware(
     CORSMiddleware,
     allow_origins=["*"],
@@ -42,6 +101,10 @@ app.add_middleware(
 
 @app.on_event("startup")
 async def startup_event() -> None:
+    logging.basicConfig(
+        level=logging.DEBUG,
+        format="%(asctime)s [%(levelname)s] %(name)s: %(message)s",
+    )
     await initialize_model_registry()
 
 
