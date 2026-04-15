@@ -86,6 +86,8 @@ def test_codex_home_fallback_when_default_not_writable(monkeypatch, tmp_path):
     def fake_verify(directory: Path) -> None:
         if directory in (default_home, workspace_home / ".codex"):
             raise PermissionError("read-only")
+        if directory.name == ".codex" and directory.parent == Path.home():
+            raise PermissionError("read-only")
         original_verify(directory)
 
     monkeypatch.setenv("CODEX_HOME", str(default_home))

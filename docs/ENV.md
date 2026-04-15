@@ -33,7 +33,8 @@ This project loads configuration via environment variables. It supports a `.env`
 ### Model Selection
 
 - The server now discovers available models by invoking the Codex CLI (`codex models list`) during startup.
-- Whatever names Codex reports are exposed through `GET /v1/models`, and clients must use those exact names in the `model` field when calling the API.
+- Whatever names Codex reports are exposed through `GET /v1/models`, and clients must use those exact names in the `model` field when calling the API (unless `CODEX_MODEL_PREFIX` is set; see below).
+- `CODEX_MODEL_PREFIX`: Optional string prepended to every model name in `GET /v1/models` responses. Incoming `model` values that start with this prefix have it stripped before validation and before passing to the Codex CLI. The prefix is used as-is—include any separator you need (e.g. `openai/`). Example: with `openai/`, the models endpoint may list `openai/gpt-4o` and the wrapper accepts both `openai/gpt-4o` and `gpt-4o`.
 - Append ` minimal` / ` low` / ` medium` / ` high` to a model name to override the reasoning effort without using `x_codex.reasoning_effort`.
 - The legacy `CODEX_MODEL` environment variable is ignored. If it is present the server logs a warning so you can remove it from your configuration.
 

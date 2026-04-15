@@ -4,10 +4,10 @@ import logging
 import os
 from typing import Dict, List, Optional, Tuple
 
+from .config import settings
 from .codex import (
     CodexError,
     apply_codex_profile_overrides,
-    builtin_reasoning_aliases,
     list_codex_models,
     DEFAULT_CODEX_MODEL,
 )
@@ -64,7 +64,7 @@ def _merge_default_reasoning_aliases(
 
 
 async def initialize_model_registry() -> List[str]:
-    """Populate the available model list based on Codex CLI presets."""
+    """Populate the available model list via Codex CLI app-server (with preset/config fallback)."""
 
     global _AVAILABLE_MODELS, _LAST_ERROR, _REASONING_ALIAS_MAP
 
@@ -72,11 +72,11 @@ async def initialize_model_registry() -> List[str]:
     apply_codex_profile_overrides()
 
     try:
-        models = await list_codex_models()
+        models, cli_alias_map = await list_codex_models()
         if not models:
             raise CodexError("Codex CLI returned an empty model list")
         _AVAILABLE_MODELS = _augment_models(models)
-        alias_map = _merge_default_reasoning_aliases(_AVAILABLE_MODELS, builtin_reasoning_aliases())
+        alias_map = _merge_default_reasoning_aliases(_AVAILABLE_MODELS, cli_alias_map)
         _REASONING_ALIAS_MAP = {
             model: tuple(efforts)
             for model, efforts in alias_map.items()
@@ -112,7 +112,11 @@ def get_available_models(include_reasoning_aliases: bool = False) -> List[str]:
                 continue
             models.extend(f"{base} {suffix}" for suffix in suffixes)
     # Preserve ordering while removing duplicates
-    return list(dict.fromkeys(models))
+    result = list(dict.fromkeys(models))
+    prefix = settings.model_prefix
+    if prefix:
+        result = [f"{prefix}{model_name}" for model_name in result]
+    return result
 
 
 def get_default_model() -> str:
@@ -125,7 +129,11 @@ def choose_model(requested: Optional[str]) -> Tuple[str, Optional[str]]:
     """Validate the requested model name and return the model plus optional reasoning effort."""
 
     if requested:
-        base_model, effort = _split_model_and_effort(requested)
+        prefix = settings.model_prefix
+        normalized = requested
+        if prefix and requested.startswith(prefix):
+            normalized = requested[len(prefix):]
+        base_model, effort = _split_model_and_effort(normalized)
         if base_model in _AVAILABLE_MODELS:
             return base_model, effort
         available = ", ".join(get_available_models(include_reasoning_aliases=True))

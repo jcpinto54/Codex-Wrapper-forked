@@ -296,9 +296,9 @@ cp docs/examples/codex-config.example.toml ~/.codex/config.toml
 
 - For OpenAI in API‑key mode set `OPENAI_API_KEY` (OAuth mode does not need it).
 - Enable web search via `tools.web_search = true` in `config.toml`.
-  - 注意: Codex プロファイルで web_search を有効化した場合、`reasoning_effort="minimal"` を指定したリクエストでは OpenAI 側がツール利用を禁止しているため 400 エラー (`The following tools cannot be used with reasoning.effort 'minimal': web_search.`) になります。`low`/`medium`/`high` のいずれかを使用してください。
+  - Note: if `web_search` is enabled in the Codex profile, requests with `reasoning_effort="minimal"` will fail with HTTP 400 (`The following tools cannot be used with reasoning.effort 'minimal': web_search.`). Use `low`, `medium`, or `high` instead.
 - Define MCP servers under `mcp_servers.<id>` (stdio).
-- API 専用の設定を分離したい場合は `.env` に `CODEX_CONFIG_DIR` を設定します。Codex ランタイムはこの値を `CODEX_HOME` として扱い、`config.toml` や MCP 定義をラッパー専用にできます。
+- To isolate API-specific settings, set `CODEX_CONFIG_DIR` in `.env`. The Codex runtime treats this value as `CODEX_HOME`, allowing `config.toml` and MCP definitions to be scoped exclusively to the wrapper.
 
 ## AGENTS templates
 
@@ -319,6 +319,102 @@ Update the copied file with your project-specific notes. Codex reads AGENTS.md f
 - The repository ships a managed profile directory: `workspace/codex_profile/`.
   - `codex_agents.sample.md` / `codex_config.sample.toml` act as templates. Rename or copy them to `codex_agents.md` / `codex_config.toml` to activate overrides.
   - During server startup the wrapper copies those files (if present) into the Codex home (`AGENTS.md` / `config.toml`).
-  - 片方だけ配置した場合は存在するファイルのみがコピーされます。
+  - If only one file is present, only that file is copied; the other is left untouched.
 - Legacy filenames (`agent.md`, `config.toml`) continue to work but trigger a startup warning so you can migrate at your own pace.
 - Set `CODEX_WRAPPER_PROFILE_DIR` if you want to store these overrides elsewhere. The path should contain the new filenames (`codex_agents.md`, `codex_config.toml`).
+
+---
+
+## Internal Module Quick Reference (for AI agents)
+
+This section summarizes internal implementation details so agents can make targeted edits without reading every file.
+
+### Data flow through `app/codex.py`
+
+```
+run_codex() / run_codex_last_message()
+  └─ _build_cmd_and_env()    ← assemble CLI args from settings + overrides
+       ├─ _resolve_codex_executable()  ← check CODEX_PATH / PATH
+       ├─ _ensure_workdir_exists()     ← create dir with fallback chain
+       └─ --config flags from sandbox_mode, model_reasoning_effort, hide_agent_reasoning, model
+  └─ _build_codex_env()      ← copy os.environ, set CODEX_HOME, inject nvm node path if needed
+  └─ asyncio.create_subprocess_exec(...)
+       stream: _CodexOutputFilter line-by-line → yield
+       non-stream: --json --output-last-message <tmpfile> → read file → _sanitize_codex_text()
+```
+
+### Key internal constants (`app/codex.py`)
+
+| Constant | Value | Purpose |
+|---|---|---|
+| `DEFAULT_CODEX_MODEL` | `"codex-cli"` | First-choice model when none requested |
+| `_FALLBACK_MODELS` | `("codex-cli", "gpt-5.1")` | Used when model discovery fails |
+| `_ALLOWED_REASONING_EFFORTS` | `low,medium,high,xhigh` | Valid effort values for `--config` |
+| `_ASYNCIO_STREAM_LIMIT` | 512 KiB | asyncio stream read buffer (large tool outputs) |
+| `_SKIP_PRESET_PREFIXES` | `("swiftfox",)` | Preset model prefixes to exclude from listing |
+
+### `_CodexOutputFilter` state machine
+
+The filter maintains state across lines to strip non-assistant content:
+
+- **`_in_user_block`**: set to `True` on `user instructions:` / `user:` header; cleared on `assistant:` marker
+- **`_saw_assistant`**: set to `True` once an `assistant:` marker is seen
+- **`_skip_tool_output`**: set to `True` on tool result headers (pattern: `X success/failed in Y (Z ms):`); cleared on blank line or new timestamp
+- Lines matching `_KNOWN_METADATA_PREFIXES` (workdir/model/provider/approval/sandbox/etc.) are always dropped
+- Only lines after `assistant:` that pass all filters are yielded
+
+### Model name resolution flow
+
+```
+choose_model("gpt-5 high")
+  └─ strip CODEX_MODEL_PREFIX if present
+  └─ _split_model_and_effort("gpt-5 high")
+       ├─ base="gpt-5", suffix="high"
+       ├─ check _REASONING_ALIAS_MAP["gpt-5"] contains "high" → True
+       └─ return ("gpt-5", "high")
+  └─ "gpt-5" in _AVAILABLE_MODELS → True
+  └─ return ("gpt-5", "high")
+
+In main.py: alias_effort="high" → x_overrides["reasoning_effort"] = "high"
+  → passed to _build_cmd_and_env() → --config model_reasoning_effort="high"
+```
+
+### `x_codex` override mapping
+
+`x_codex` field keys → Codex CLI `--config` keys:
+
+| API field | CLI config key |
+|---|---|
+| `sandbox` | `sandbox_mode` |
+| `reasoning_effort` | `model_reasoning_effort` |
+| `hide_reasoning=true` | `hide_agent_reasoning=true` |
+| `expose_reasoning=true` | `hide_agent_reasoning=false` |
+| `network_access` | `sandbox_workspace_write={ network_access = true/false }` (workspace-write only) |
+
+### Test patterns
+
+Tests import directly from `app.*` after `sys.path.append`. Key patterns:
+
+```python
+# Mock subprocess in codex.py tests
+from unittest.mock import AsyncMock, patch
+
+@patch("app.codex.asyncio.create_subprocess_exec")
+async def test_foo(mock_exec):
+    mock_proc = AsyncMock()
+    mock_proc.stdout.readline = AsyncMock(side_effect=[b"line\n", b""])
+    mock_exec.return_value = mock_proc
+    ...
+
+# Use tests/.env.test for test-specific env
+# pytest.ini sets testpaths = tests
+```
+
+---
+
+## Dockerfile & Docker Compose Notes
+
+- `Dockerfile`: installs Node.js + Codex CLI, creates `codex` user with `HOST_UID`/`HOST_GID`
+- `docker-compose.yml`: bind-mounts `~/.codex` (for auth/config reuse) and `CODEX_WORKDIR`
+- Port: `8000` (host) → `8000` (container)
+- `scripts/update_portproxy.ps1`: WSL2 port proxy helper for Windows hosts

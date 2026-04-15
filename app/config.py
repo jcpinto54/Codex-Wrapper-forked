@@ -37,6 +37,8 @@ class Settings(BaseSettings):
     allow_danger_full_access: bool = Field(default=False, alias="CODEX_ALLOW_DANGER_FULL_ACCESS")
     # Deprecated: ignored, but kept to avoid startup failures when legacy env remains.
     codex_model: Optional[str] = Field(default=None, alias="CODEX_MODEL")
+    # Optional prefix for model names in GET /v1/models; stripped from incoming requests.
+    model_prefix: Optional[str] = Field(default=None, alias="CODEX_MODEL_PREFIX")
 
     # Default to loading from ".env". You can override the path by
     # passing `_env_file` when instantiating `Settings` (see bottom).

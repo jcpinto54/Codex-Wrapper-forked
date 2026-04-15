@@ -106,6 +106,7 @@ def test_apply_codex_profile_overrides_prefers_primary_over_legacy(
 
     monkeypatch.setattr(settings, "codex_profile_dir", str(profile_dir))
     monkeypatch.setattr(settings, "codex_config_dir", str(codex_home))
+    monkeypatch.setenv("CODEX_HOME", str(codex_home))
 
     with caplog.at_level(logging.INFO):
         apply_codex_profile_overrides()

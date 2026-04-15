@@ -19,6 +19,8 @@ except ModuleNotFoundError:  # pragma: no cover - Python < 3.11 fallback
 
 from .config import settings
 
+import websockets
+
 
 class CodexError(Exception):
     """Custom error for Codex failures."""
@@ -721,8 +723,200 @@ def builtin_reasoning_aliases() -> Dict[str, Tuple[str, ...]]:
     return {model: tuple(values) for model, values in aliases.items()}
 
 
-async def list_codex_models() -> List[str]:
-    """Return available models without shelling out to the Codex CLI binary."""
+_APP_SERVER_LISTEN_RE = re.compile(r"listening on:\s*ws://127\.0\.0\.1:(\d+)", re.IGNORECASE)
+
+
+def _aliases_from_app_server_entry(entry: Dict[str, Any]) -> Tuple[str, ...]:
+    """Extract per-model reasoning effort aliases from a model/list entry."""
+
+    efforts_raw = entry.get("supportedReasoningEfforts") or []
+    if not isinstance(efforts_raw, list):
+        return ()
+    ordered: List[str] = []
+    for item in efforts_raw:
+        if not isinstance(item, dict):
+            continue
+        effort_key = item.get("reasoningEffort") or item.get("effort")
+        if not isinstance(effort_key, str):
+            continue
+        effort_normalized = effort_key.strip().lower()
+        if effort_normalized in _ALLOWED_REASONING_EFFORTS and effort_normalized not in ordered:
+            ordered.append(effort_normalized)
+    return tuple(ordered)
+
+
+def _build_models_and_aliases_from_app_server_data(
+    data: List[Any],
+) -> Tuple[List[str], Dict[str, Tuple[str, ...]]]:
+    """Turn model/list `data` array into model IDs and a reasoning-alias map."""
+
+    models: List[str] = []
+    alias_map: Dict[str, Tuple[str, ...]] = {}
+    default_model_id: Optional[str] = None
+
+    for entry in data:
+        if not isinstance(entry, dict):
+            continue
+        model_id = entry.get("id")
+        if not isinstance(model_id, str) or not model_id.strip():
+            fallback_id = entry.get("model")
+            model_id = fallback_id if isinstance(fallback_id, str) else None
+        if not isinstance(model_id, str) or not model_id.strip():
+            continue
+        model_id = model_id.strip()
+        aliases = _aliases_from_app_server_entry(entry)
+        if aliases:
+            alias_map[model_id] = aliases
+        if entry.get("isDefault") is True:
+            default_model_id = model_id
+        models.append(model_id)
+
+    models = _dedupe_preserving_order(models)
+    if default_model_id and default_model_id in models:
+        rest = [m for m in models if m != default_model_id]
+        models = [default_model_id, *rest]
+
+    return models, alias_map
+
+
+def _parse_app_server_model_list_result(result: Any) -> Tuple[List[str], Dict[str, Tuple[str, ...]]]:
+    """Validate model/list `result` and return model IDs plus reasoning aliases."""
+
+    if not isinstance(result, dict):
+        raise CodexError("model/list: unexpected result shape")
+    data = result.get("data")
+    if not isinstance(data, list):
+        raise CodexError("model/list: missing or invalid data array")
+    models, alias_map = _build_models_and_aliases_from_app_server_data(data)
+    if not models:
+        raise CodexError("model/list returned no usable model entries")
+    return models, alias_map
+
+
+async def _read_app_server_port_from_stderr(
+    stderr_stream: asyncio.StreamReader,
+) -> int:
+    """Read codex app-server stderr until the WebSocket listen line appears."""
+
+    while True:
+        line_bytes = await stderr_stream.readline()
+        if not line_bytes:
+            raise CodexError("codex app-server exited before listening on WebSocket")
+        line = line_bytes.decode(errors="replace")
+        match = _APP_SERVER_LISTEN_RE.search(line)
+        if match:
+            return int(match.group(1))
+
+
+async def _wait_for_app_server_jsonrpc_result(
+    websocket: Any,
+    request_id: int,
+    timeout_seconds: float,
+) -> Any:
+    """Read WebSocket messages until a JSON-RPC response with matching id is received."""
+
+    loop = asyncio.get_running_loop()
+    deadline = loop.time() + timeout_seconds
+    while True:
+        remaining = deadline - loop.time()
+        if remaining <= 0:
+            raise CodexError(f"Timed out waiting for JSON-RPC response id={request_id}")
+        raw = await asyncio.wait_for(websocket.recv(), timeout=max(remaining, 0.1))
+        if isinstance(raw, bytes):
+            raw = raw.decode("utf-8", errors="replace")
+        msg = json.loads(raw)
+        if not isinstance(msg, dict):
+            continue
+        if msg.get("method") == "configWarning":
+            continue
+        if msg.get("id") == request_id:
+            if msg.get("error"):
+                err = msg["error"]
+                detail = err.get("message", str(err)) if isinstance(err, dict) else str(err)
+                raise CodexError(f"JSON-RPC error ({request_id}): {detail}")
+            return msg.get("result")
+        # Ignore other notifications without id.
+        if msg.get("id") is None:
+            continue
+
+
+@asynccontextmanager
+async def _start_app_server():
+    """Spawn `codex app-server` on an ephemeral port; yield the port; terminate on exit."""
+
+    _ensure_workdir_exists()
+    exe = _resolve_codex_executable()
+    env = _build_codex_env()
+    proc = await asyncio.create_subprocess_exec(
+        exe,
+        "app-server",
+        "--listen",
+        "ws://127.0.0.1:0",
+        stdout=asyncio.subprocess.DEVNULL,
+        stderr=asyncio.subprocess.PIPE,
+        env=env,
+        cwd=settings.codex_workdir,
+    )
+    try:
+        if proc.stderr is None:
+            raise CodexError("codex app-server subprocess has no stderr pipe")
+        port = await asyncio.wait_for(
+            _read_app_server_port_from_stderr(proc.stderr),
+            timeout=15.0,
+        )
+        yield port
+    finally:
+        if proc.returncode is None:
+            proc.terminate()
+            try:
+                await asyncio.wait_for(proc.wait(), timeout=5.0)
+            except asyncio.TimeoutError:
+                proc.kill()
+                await proc.wait()
+
+
+async def _query_models_from_app_server() -> Tuple[List[str], Dict[str, Tuple[str, ...]]]:
+    """Discover models via Codex CLI app-server WebSocket API (model/list)."""
+
+    async with _start_app_server() as port:
+        uri = f"ws://127.0.0.1:{port}"
+        async with websockets.connect(uri, open_timeout=10) as ws:
+            await ws.send(
+                json.dumps(
+                    {
+                        "method": "initialize",
+                        "id": 1,
+                        "params": {
+                            "clientInfo": {
+                                "name": "codex-wrapper",
+                                "version": "1.0.0",
+                            }
+                        },
+                    }
+                )
+            )
+            await _wait_for_app_server_jsonrpc_result(ws, request_id=1, timeout_seconds=30.0)
+            await ws.send(
+                json.dumps(
+                    {
+                        "method": "model/list",
+                        "id": 2,
+                        "params": {
+                            "cursor": None,
+                            "limit": 100,
+                            "includeHidden": False,
+                        },
+                    }
+                )
+            )
+            result_payload = await _wait_for_app_server_jsonrpc_result(
+                ws, request_id=2, timeout_seconds=30.0
+            )
+    return _parse_app_server_model_list_result(result_payload)
+
+
+def _list_codex_models_from_presets_and_config() -> Tuple[List[str], Dict[str, Tuple[str, ...]]]:
+    """Fallback: list models from submodule presets and Codex config.toml."""
 
     presets = load_builtin_model_presets()
     models: List[str] = []
@@ -745,11 +939,24 @@ async def list_codex_models() -> List[str]:
             "Resolved Codex models from presets/config: %s",
             ", ".join(models),
         )
-        return models
+        return models, builtin_reasoning_aliases()
 
     raise CodexError(
         "Unable to list Codex models (no builtin presets or config entries found)"
     )
+
+
+async def list_codex_models() -> Tuple[List[str], Dict[str, Tuple[str, ...]]]:
+    """Discover models via Codex CLI app-server, falling back to presets/config."""
+
+    try:
+        return await _query_models_from_app_server()
+    except Exception as exc:
+        logger.warning(
+            "Codex app-server model discovery failed, falling back to presets/config: %s",
+            exc,
+        )
+        return _list_codex_models_from_presets_and_config()
 
 
 def _dedupe_preserving_order(values: List[str]) -> List[str]:
@@ -815,7 +1022,11 @@ def _parse_model_listing(raw: str) -> List[str]:
         parts = stripped.split()
         base = parts[0]
         is_codex = any(p.lower() == "codex" for p in parts[1:])
-        if is_codex and not base.endswith("-codex"):
+        if (
+            is_codex
+            and not base.endswith("-codex")
+            and "-codex" not in base
+        ):
             models.append(f"{base}-codex")
         else:
             models.append(base)
