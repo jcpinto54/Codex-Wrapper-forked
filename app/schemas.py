@@ -1,16 +1,20 @@
 from typing import Any, Dict, List, Optional, Literal, Union
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 
 class ChatMessage(BaseModel):
+    model_config = ConfigDict(extra="ignore")
+
     role: str
     # Accept both legacy string content and the newer array-of-parts format
     # seen in modern OpenAI-compatible clients (e.g., [{type:"text", text:"..."}]).
     # Keep this permissive to avoid 422 for clients sending mixed shapes.
-    content: Any
+    content: Any = None
 
 
 class XCodexOptions(BaseModel):
+    model_config = ConfigDict(extra="ignore")
+
     sandbox: Optional[str] = None
     reasoning_effort: Optional[str] = None
     network_access: Optional[bool] = None
@@ -18,12 +22,33 @@ class XCodexOptions(BaseModel):
 
 
 class ChatCompletionRequest(BaseModel):
+    # Ignore unknown fields (e.g. user, stream_options, tools, tool_choice)
+    # that OpenAI-compatible clients like Cursor send but we don't use.
+    model_config = ConfigDict(extra="ignore")
+
     model: Optional[str] = Field(default=None)
-    messages: List[ChatMessage]
+    # Some clients (e.g. Cursor) send `input` instead of `messages`.
+    # Both fields are optional here; the validator below normalises them.
+    messages: Optional[List[ChatMessage]] = None
+    input: Optional[Any] = None
     stream: Optional[bool] = False
     temperature: Optional[float] = None
     max_tokens: Optional[int] = None
+    max_completion_tokens: Optional[int] = None
     x_codex: Optional[XCodexOptions] = None
+
+    @model_validator(mode="after")
+    def normalise_messages(self) -> "ChatCompletionRequest":
+        """Populate messages from input when a client uses the Responses API field name."""
+        if not self.messages and self.input is not None:
+            raw_messages = self.input if isinstance(self.input, list) else [self.input]
+            self.messages = [
+                ChatMessage(**msg) if isinstance(msg, dict) else msg
+                for msg in raw_messages
+            ]
+        if not self.messages:
+            raise ValueError("Either 'messages' or 'input' must be provided")
+        return self
 
 
 class ChatMessageResponse(BaseModel):
